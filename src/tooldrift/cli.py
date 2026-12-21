@@ -14,6 +14,8 @@ from __future__ import annotations
 import json
 import os
 import sys
+import tempfile
+from contextlib import suppress
 from enum import Enum
 from pathlib import Path
 from typing import Optional
@@ -139,6 +141,38 @@ def _emit_diffs(
         for d in diffs:
             render_report(d, console=console)
     return EXIT_EQUIVALENT if all(d.is_equivalent for d in diffs) else EXIT_DRIFT
+
+
+def _atomic_write_text(path: Path, text: str) -> None:
+    """Write ``text`` to ``path`` atomically.
+
+    The full payload goes into a temporary file in the destination directory,
+    is flushed and fsynced, then swapped in with :func:`os.replace`. If any
+    step fails (e.g. a write limit is hit mid-file), the temporary file is
+    removed and the previous destination — if any — is left byte-for-byte
+    intact instead of being truncated by a direct ``write_text``.
+    """
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            dir=path.parent,
+            prefix=f".{path.name}.",
+            suffix=".tmp",
+            delete=False,
+        ) as handle:
+            tmp_path = Path(handle.name)
+            handle.write(text)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp_path, path)
+    except BaseException:
+        if tmp_path is not None:
+            with suppress(OSError):
+                tmp_path.unlink(missing_ok=True)
+        raise
 
 
 def _version_callback(value: bool) -> None:
@@ -294,8 +328,7 @@ def snapshot(
 
     if output is not None:
         try:
-            output.parent.mkdir(parents=True, exist_ok=True)
-            output.write_text(json_text, encoding="utf-8")
+            _atomic_write_text(output, json_text)
         except OSError as exc:
             # An unwritable -o target (parent is a file, permission denied) is
             # a user-input failure: one-line error + exit 2, never a raw
@@ -325,7 +358,7 @@ def _acquire_snapshot(
     loaded_suite: Suite,
     *,
     model_id: Optional[str],
-    base_url: Optional[str],
+    base_url: Optional[str] = None,
     from_fixtures: bool,
     fixture: Optional[Path] = None,
     contract: Optional[ContractFile] = None,
@@ -349,6 +382,16 @@ def _acquire_snapshot(
         # raw KeyError traceback escape the CLI.
         raise ProbeError(_key_error_text(exc)) from exc
     effective_model = model_id or resolved.default_model
+    # The raw, explicitly requested model override: the CLI value, or the
+    # contract's provider-level model_id (which is what the contract asked
+    # for). Registry defaults are NOT explicit overrides. Fixture replay needs
+    # this raw value — not resolved.default_model — so its mismatch guard can
+    # refuse to relabel saved fixture data with a different model.
+    override_model = model_id
+    if override_model is None and contract is not None:
+        contract_provider = contract.providers.get(provider)
+        if contract_provider is not None:
+            override_model = contract_provider.model_id
     offline = from_fixtures or fixture is not None
     if offline:
         fixture_path = _resolve_fixture(provider, fixture)
@@ -357,7 +400,7 @@ def _acquire_snapshot(
             provider=provider,
             model_id=effective_model,
             suite=loaded_suite,
-            override_model=model_id,
+            override_model=override_model,
         )
     api_key = get_api_key(resolved, dict(os.environ))
     return probe_live(resolved, loaded_suite, api_key=api_key, model_id=model_id)
@@ -521,12 +564,15 @@ def _run_contract_mode(
         err_console.print(f"[red]error:[/] could not load contract {contract_path}: {exc}")
         return 2
 
-    # Resolve the suite path. contract.yaml's `suite:` is conventionally
-    # repo-root-relative (run from the repo root), so try the path as-given
-    # first; fall back to contract-file-relative only if that does not exist.
-    suite_path = Path(contract.suite_path)
-    if not suite_path.is_absolute() and not suite_path.exists():
-        suite_path = (contract_path.parent / contract.suite_path).resolve()
+    # Resolve the suite path: a relative path is pinned to the contract file's
+    # own directory first, so a same-named suite in the invocation CWD cannot
+    # shadow the contract's suite. Fall back to the CWD-relative path only when
+    # no contract-adjacent file exists (older repo-root-relative contracts).
+    suite_path = contract.suite_path_resolved(relative_to=contract_path.parent)
+    if not suite_path.exists():
+        cwd_relative = Path(contract.suite_path)
+        if not cwd_relative.is_absolute() and cwd_relative.exists():
+            suite_path = cwd_relative
     try:
         loaded_suite = Suite.load(suite_path)
     except (OSError, ProbeError) as exc:
@@ -674,8 +720,7 @@ def compare_table_cmd(
 
     if output is not None:
         try:
-            output.parent.mkdir(parents=True, exist_ok=True)
-            output.write_text(markdown + "\n", encoding="utf-8")
+            _atomic_write_text(output, markdown + "\n")
         except OSError as exc:
             err_console.print(f"[red]error:[/] could not write {output}: {exc}")
             raise typer.Exit(code=2)

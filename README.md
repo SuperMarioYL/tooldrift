@@ -84,7 +84,9 @@ Scope: bundled offline response fixtures; these are not current provider measure
 
 ## 用法
 
-snapshot 写出可复用 JSON 契约，diff 离线比较文件。run 可使用 --old/--new，或 --contract 配合可重复 --base 选择。compare-table 为可用快照生成 Markdown 比较表。报告差异的命令按预期返回 1，包括 warning 类差异；命令或输入失败属于另一类错误（退出 2），两侧都没有可比工具时同样退出 2。
+snapshot 写出可复用 JSON 契约，diff 离线比较文件。run 可使用 --old/--new，或 --contract 配合可重复 --base 选择。compare-table 为可用快照生成 Markdown 比较表，并额外按参数键列出 `arg_nesting:<key>` 行：参数类型变化、增加或缺失会标成 Δ。报告差异的命令按预期返回 1，包括 warning 类差异；命令或输入失败属于另一类错误（退出 2），两侧都没有可比工具时同样退出 2。
+
+参数不是合法 JSON 对象（例如 Python repr 字符串、JSON 数组或标量）时，不会被折叠成空对象，而是记录独立的编码与原始形状，并由 diff 按 breaking 差异报告。同一工具的并行调用会跨全部调用做确定性归并，数组顺序不影响结果，出现混合编码或类型时记录 mixed 状态。响应缺少 choices、choices 为空或类型不对、tool_calls 不是列表（例如 HTTP 200 的错误信封）时按输入错误退出 2，不会生成“工具全部未调用”的快照。snapshot 与 compare-table 写输出文件时先写同目录临时文件再原子替换，写入失败会清理临时文件并保留原有文件，不会把旧产物截断。
 
 ```bash
 .venv/bin/tooldrift snapshot --base deepseek --from-fixtures -o before.json
@@ -95,7 +97,7 @@ snapshot 写出可复用 JSON 契约，diff 离线比较文件。run 可使用 -
 
 ## 配置
 
-contract.yaml 定义 version、suite、providers 和可选 expected 工具结构。各服务商可设置 base_url、model_id、api_key_env 和 request_quirks（合并进请求体）；未知字段或类型不符会直接报错，不会被静默忽略。内置别名包含 deepseek、qwen、kimi、glm、minimax。在线运行前需核对端点、模型及密钥变量；去掉 --from-fixtures 会发送可能计费的模型请求。样本模式只跳过没有内置样本的服务商，其他探测错误按输入错误退出；样本模式拒绝不兼容模型覆盖，不会给已保存数据换标签。
+contract.yaml 定义 version、suite、providers 和可选 expected 工具结构。各服务商可设置 base_url、model_id、api_key_env 和 request_quirks（合并进请求体）；未知字段或类型不符会直接报错，不会被静默忽略。相对的 suite 路径先相对契约文件所在目录解析，只有该文件不存在时才回退到当前工作目录。内置别名包含 deepseek、qwen、kimi、glm、minimax。在线运行前需核对端点、模型及密钥变量；去掉 --from-fixtures 会发送可能计费的模型请求。样本模式只跳过没有内置样本的服务商，其他探测错误按输入错误退出；样本模式拒绝不兼容模型覆盖，不会给已保存数据换标签：CLI 的模型覆盖与 providers 中显式声明的 model_id 都会与样本记录的模型核对，不一致时退出 2。
 
 ## 集成与职责分工
 

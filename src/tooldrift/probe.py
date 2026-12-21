@@ -98,39 +98,61 @@ class Suite:
 # --------------------------------------------------------------------------- #
 
 
-def _extract_tool_calls(response_json: dict[str, Any]) -> tuple[list[dict[str, Any]], str]:
+def _body_snippet(body: Any, limit: int = 160) -> str:
+    """A short single-line rendering of a response body for error messages."""
+    try:
+        text = json.dumps(body, ensure_ascii=False)
+    except (TypeError, ValueError):
+        text = str(body)
+    return text[:limit]
+
+
+def _extract_tool_calls(
+    response_json: dict[str, Any], *, source: str = "response"
+) -> tuple[list[dict[str, Any]], str]:
     """Pull ``tool_calls`` + ``finish_reason`` out of a /chat/completions body.
 
     Tolerant of the small shape variations seen across providers: tool_calls may
     sit on the message, and finish_reason on the choice. A body whose nested
-    fields are the WRONG types entirely (choices not a list, choice/message not
-    a mapping) is not a small variation — it raises a clean ProbeError naming
-    the offending field instead of an AttributeError escape.
+    fields are the WRONG types entirely (choices missing/empty/not a list,
+    choice/message not a mapping, tool_calls not a list) is not a small
+    variation — it raises a clean ProbeError naming the source and offending
+    field instead of an AttributeError escape or a misleading all-unemitted
+    snapshot (that would diff as equivalent / PASS).
     """
-    choices = response_json.get("choices") or []
+    snippet = _body_snippet(response_json)
+    if "choices" not in response_json or response_json.get("choices") is None:
+        raise ProbeError(f"{source} response body has no 'choices': {snippet}")
+    choices = response_json["choices"]
     if not isinstance(choices, list):
         raise ProbeError(
-            f"response body has an unexpected shape: 'choices' is "
+            f"{source} response body has an unexpected shape: 'choices' is "
             f"{type(choices).__name__}, expected a list"
         )
     if not choices:
-        return [], response_json.get("finish_reason", "") or ""
+        raise ProbeError(f"{source} response body has an empty 'choices' list: {snippet}")
     choice = choices[0]
     if not isinstance(choice, dict):
         raise ProbeError(
-            f"response body has an unexpected shape: choices[0] is "
+            f"{source} response body has an unexpected shape: choices[0] is "
             f"{type(choice).__name__}, expected a mapping"
         )
     message = choice.get("message")
-    if message is not None and not isinstance(message, dict):
+    if not isinstance(message, dict):
         raise ProbeError(
-            f"response body has an unexpected shape: 'message' is "
+            f"{source} response body has an unexpected shape: 'message' is "
             f"{type(message).__name__}, expected a mapping"
         )
-    message = message or {}
-    tool_calls = message.get("tool_calls") or []
-    if not isinstance(tool_calls, list):
+    tool_calls = message.get("tool_calls")
+    if tool_calls is None:
+        # A null/absent tool_calls on an assistant message is a legitimate
+        # "no tool was called" observation.
         tool_calls = []
+    elif not isinstance(tool_calls, list):
+        raise ProbeError(
+            f"{source} response body has an unexpected shape: 'tool_calls' is "
+            f"{type(tool_calls).__name__}, expected a list"
+        )
     finish_reason = choice.get("finish_reason") or response_json.get("finish_reason") or ""
     return tool_calls, finish_reason
 
@@ -152,7 +174,7 @@ def snapshot_from_response(
         raise ProbeError(
             f"response body is not a JSON object: {str(response_json)[:120]}"
         )
-    tool_calls, finish_reason = _extract_tool_calls(response_json)
+    tool_calls, finish_reason = _extract_tool_calls(response_json, source=provider)
     shapes = shape_from_tool_calls(tool_calls, finish_reason, known_tools=known_tools)
     return ContractSnapshot(
         provider=provider,

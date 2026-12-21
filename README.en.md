@@ -84,7 +84,9 @@ The existing recording is retained for context; the text example above documents
 
 ## Usage
 
-snapshot writes a reusable JSON contract. diff compares saved files offline. run supports either --old/--new or --contract with optional repeated --base selections. compare-table renders a Markdown comparison for available snapshots. Commands reporting drift intentionally return 1, including warning-class differences; command/input failures are distinct errors (exit 2), and a comparison with no tools on either side also exits 2.
+snapshot writes a reusable JSON contract. diff compares saved files offline. run supports either --old/--new or --contract with optional repeated --base selections. compare-table renders a Markdown comparison for available snapshots, including per-key `arg_nesting:<key>` rows: a retyped, added or missing argument is marked Δ. Commands reporting drift intentionally return 1, including warning-class differences; command/input failures are distinct errors (exit 2), and a comparison with no tools on either side also exits 2.
+
+Arguments that are not a valid JSON object (for example a Python repr string, a JSON array or a scalar) are not collapsed into an empty object: they keep an explicit encoding and raw-shape record and diff as breaking differences. Parallel calls to one tool aggregate deterministically over every call in the turn, independent of array order, and record an explicit mixed state when encodings or types disagree. Responses with missing, empty or wrong-typed choices, or with non-list tool_calls (such as an HTTP 200 error envelope), exit 2 as input errors instead of producing a snapshot where every tool appears unemitted. snapshot and compare-table write output files through a temporary file in the destination directory followed by an atomic replace; a failed write removes the temporary file and leaves any previous output intact instead of truncating it.
 
 ```bash
 .venv/bin/tooldrift snapshot --base deepseek --from-fixtures -o before.json
@@ -95,7 +97,7 @@ snapshot writes a reusable JSON contract. diff compares saved files offline. run
 
 ## Configuration
 
-contract.yaml defines version, suite, providers and optional expected tool shapes. Each provider can set base_url, model_id, api_key_env and request_quirks (merged into the request body); unknown or wrong-typed fields are rejected instead of silently ignored. Built-in aliases include deepseek, qwen, kimi, glm and minimax. Before a live run, verify endpoint/model settings and configure the named key variables; dropping --from-fixtures sends billable model requests. Fixture mode skips only providers without a bundled fixture, treats every other probe failure as an input error, and refuses incompatible model overrides rather than relabeling saved data.
+contract.yaml defines version, suite, providers and optional expected tool shapes. Each provider can set base_url, model_id, api_key_env and request_quirks (merged into the request body); unknown or wrong-typed fields are rejected instead of silently ignored. A relative suite path resolves against the contract file's directory first and falls back to the current working directory only when that file is absent. Built-in aliases include deepseek, qwen, kimi, glm and minimax. Before a live run, verify endpoint/model settings and configure the named key variables; dropping --from-fixtures sends billable model requests. Fixture mode skips only providers without a bundled fixture, treats every other probe failure as an input error, and refuses incompatible model overrides rather than relabeling saved data: both the CLI model override and an explicit providers model_id are checked against the fixture's recorded model, exiting 2 on a mismatch.
 
 ## Integrations and responsibilities
 

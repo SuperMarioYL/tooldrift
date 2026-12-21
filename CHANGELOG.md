@@ -9,10 +9,75 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [0.7.0] - 2026-12-22
 
+Iteration release. Eight post-ship defect fixes across the snapshot, diff,
+compare-table and contract-file paths, all found by reading and probing the
+shipped v0.6.0 source (the repo ships cold: 0 open issues).
+
+### Fixed
+
+- **m24 — malformed and non-object arguments keep an explicit state**:
+  `function.arguments` that failed to parse (e.g. a Python repr string) or
+  decoded to a non-object (a JSON array or scalar) used to be collapsed to
+  `{}`, so they produced byte-identical shapes to a valid `"{}"` call and
+  diffed as equivalent. They now record an explicit encoding
+  (`invalid_json`, `non_object_array`, ...) and raw-shape indicator, so
+  malformed, non-object and empty-object payloads have distinct fingerprints
+  and diff as breaking changes. Well-formed JSON-object arguments normalize as
+  before. Covered by `tests/test_v070.py`.
+- **m25 — compare-table surfaces `arg_nesting` drift**: the Markdown table
+  omitted `arg_nesting`, so two snapshots that agreed on the six surfaced
+  fields but disagreed on argument types rendered an identical all-agree table.
+  It now emits per-key `arg_nesting:<key>` rows over the union of argument keys
+  and marks a `Δ` row when providers disagree. Covered by `tests/test_v070.py`.
+- **m26 — snapshot and compare-table output writes are atomic**: writing the
+  output with `write_text` truncated the destination before writing, so a
+  mid-write failure (e.g. a file-size limit) destroyed the previous valid
+  artifact. Both commands now write a temporary file in the destination
+  directory, flush and fsync it, then swap it in with `os.replace`; failures
+  remove the temporary file and leave the prior output byte-for-byte intact.
+  Covered by `tests/test_v070.py`.
+- **m27 — contract-relative suite path resolves before the invocation CWD**: a
+  relative `suite:` path was tried against the process CWD first, so a
+  same-named `suite.yaml` in the invocation directory could silently shadow the
+  contract's pinned suite. The contract file's directory now wins; the
+  CWD-relative path remains only as a fallback when the contract-adjacent file
+  is absent. Covered by `tests/test_v070.py`.
+- **m28 — malformed or empty response choices fail cleanly**: a missing, null,
+  empty or wrong-typed `choices` value (including `""`, `{}`, `0` and `false`)
+  or a non-list `message.tool_calls` was coerced into an empty snapshot that
+  diffed as equivalent / PASS — including HTTP 200 error envelopes. Both the
+  live and fixture-replay paths now raise a named `ProbeError` (exit 2) naming
+  the offending field and a short body snippet; a message with absent or null
+  `tool_calls` remains a valid no-tool observation. Covered by
+  `tests/test_v070.py`.
+- **m29 — parallel calls aggregate over every call**: after bucketing parallel
+  calls by tool, only `calls[0]` supplied `arg_keys` / `arg_nesting` /
+  `arguments_encoding` / `tool_call_id_format`, so reversing the array order
+  changed the shape and later-call encoding drift was hidden. All calls in the
+  bucket now aggregate deterministically (sorted union arg keys, per-key types
+  with an explicit `mixed(...)` marker on disagreement, `mixed` encoding and id
+  format when calls differ). Single-call tools and both bundled fixtures are
+  unchanged. Covered by `tests/test_v070.py`.
+- **m30 — contract-mode fixture replay honors an explicit contract
+  `model_id`**: `_run_contract_mode` passed `None` as the raw model override, so
+  a contract declaring e.g. `providers.deepseek.model_id: deepseek-reasoner`
+  silently validated the fixture's recorded `deepseek-chat` model. The raw
+  explicit contract `model_id` now reaches the fixture mismatch guard (exit 2 on
+  mismatch); contracts without a `model_id` still use the fixture's recorded
+  model, and live contract mode still sends the contract-declared model.
+  Covered by `tests/test_v070.py`.
+- **m31 — unknown top-level contract keys are rejected**: `ContractFile.load`
+  read only `suite`, `providers` and `expected` while ignoring every other
+  top-level key, so a misspelled `expect:` dropped a pinned assertion and the
+  run certified PASS. Unknown top-level keys now raise a named
+  `ContractFileError` (exit 2), mirroring the existing provider/expected block
+  checks. Covered by `tests/test_v070.py`.
+
 ### Changed
 
 - Version metadata reconciled to `0.7.0` across `pyproject.toml`, `VERSION`,
-  `tooldrift.__version__`, `web/site.json` and this changelog.
+  `tooldrift.__version__`, `web/site.json` and this changelog; both READMEs
+  document the v0.7.0 behavior.
 
 ## [0.6.0] - 2026-11-18
 

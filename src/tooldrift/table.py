@@ -27,10 +27,21 @@ _ROW_FIELDS: list[tuple[str, str]] = [
 ]
 
 
+def _nesting_key(field_name: str) -> str | None:
+    """The argument key for an ``arg_nesting:<key>`` row, else ``None``."""
+    if field_name.startswith("arg_nesting:"):
+        return field_name.split(":", 1)[1]
+    return None
+
+
 def _cell(shape: ToolCallShape | None, field_name: str) -> str:
     """Render one provider's value for one tool field as a Markdown cell."""
     if shape is None:
         return "—"
+    nesting_key = _nesting_key(field_name)
+    if nesting_key is not None:
+        arg_type = shape.arg_nesting.get(nesting_key)
+        return f"`{arg_type}`" if arg_type is not None else "—"
     if field_name == "emitted":
         return "✓" if shape.emitted else "✗"
     if field_name == "arg_keys":
@@ -50,6 +61,9 @@ def _raw_value(shape: ToolCallShape | None, field_name: str) -> str:
     """Comparable scalar for the 'do these cells agree?' check (ignores missing)."""
     if shape is None:
         return "\x00missing"
+    nesting_key = _nesting_key(field_name)
+    if nesting_key is not None:
+        return shape.arg_nesting.get(nesting_key, "absent")
     if field_name == "emitted":
         return str(shape.emitted)
     if field_name == "arg_keys":
@@ -112,7 +126,23 @@ def compare_table(
         shapes: list[ToolCallShape | None] = [
             snapshots[p].tools.get(tool) for p in columns
         ]
-        for raw_field, label in _ROW_FIELDS:
+        row_fields: list[tuple[str, str]] = list(_ROW_FIELDS)
+        # Per-key arg_nesting rows over the sorted union of argument keys
+        # across provider shapes, so a type-only contract break (same six
+        # surfaced fields, different argument types) is flagged instead of
+        # certified as agreement.
+        nesting_keys = sorted(
+            {
+                key
+                for shape in shapes
+                if shape is not None
+                for key in shape.arg_nesting
+            }
+        )
+        row_fields.extend(
+            (f"arg_nesting:{key}", f"arg_nesting:{key}") for key in nesting_keys
+        )
+        for raw_field, label in row_fields:
             agrees = _row_agrees(shapes, raw_field)
             field_label = label if agrees else f"**Δ {label}**"
             cells = [_cell(s, raw_field) for s in shapes]
