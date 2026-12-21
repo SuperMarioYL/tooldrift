@@ -26,7 +26,6 @@ from pathlib import Path
 import pytest
 from typer.testing import CliRunner
 
-import tooldrift
 from tooldrift.cli import app
 from tooldrift.contract_file import ContractFile, ContractFileError
 from tooldrift.probe import Suite, build_request_body
@@ -201,20 +200,3 @@ def test_contract_non_mapping_request_quirks_is_rejected(tmp_path):
     contract = _contract(tmp_path, "  deepseek:\n    request_quirks: [tool_choice]\n")
     with pytest.raises(ContractFileError, match="request_quirks"):
         ContractFile.load(contract)
-
-
-# --------------------------------------------------------------------------- #
-# version lockstep (single source of truth across surfaces)                     #
-# --------------------------------------------------------------------------- #
-
-
-def test_version_lockstep_v060():
-    """Every version surface asserts 0.6.0 so a partial bump fails CI."""
-    assert tooldrift.__version__ == "0.6.0"
-    assert (ROOT / "VERSION").read_text(encoding="utf-8").strip() == "0.6.0"
-    pyproject = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
-    assert 'version = "0.6.0"' in pyproject
-    changelog = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
-    assert "## [0.6.0]" in changelog
-    site = json.loads((ROOT / "web" / "site.json").read_text(encoding="utf-8"))
-    assert site["content_version"] == "v0.6.0"

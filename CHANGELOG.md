@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-22
+
+### Changed
+
+- Version metadata reconciled to `0.7.0` across `pyproject.toml`, `VERSION`,
+  `tooldrift.__version__`, `web/site.json` and this changelog.
+
 ## [0.6.0] - 2026-11-18
 
 Iteration release. Three defect fixes and one hardening change on the
