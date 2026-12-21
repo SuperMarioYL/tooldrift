@@ -207,8 +207,18 @@
           "zh": "配置"
         },
         "body": {
-          "en": "contract.yaml defines version, suite, providers and optional expected tool shapes. Each provider can set base_url, model_id, api_key_env and request quirks. Built-in aliases include deepseek, qwen, kimi, glm and minimax. Before a live run, verify endpoint/model settings and configure the named key variables; dropping --from-fixtures sends billable model requests. Fixture mode refuses incompatible model overrides rather than relabeling saved data.",
-          "zh": "contract.yaml 定义 version、suite、providers 和可选 expected 工具结构。各服务商可设置 base_url、model_id、api_key_env 和请求差异参数。内置别名包含 deepseek、qwen、kimi、glm、minimax。在线运行前需核对端点、模型及密钥变量；去掉 --from-fixtures 会发送可能计费的模型请求。样本模式拒绝不兼容模型覆盖，不会给已保存数据换标签。"
+          "en": "contract.yaml defines version, suite, providers and optional expected tool shapes. Each provider can set base_url, model_id, api_key_env and request_quirks (merged into the request body); unknown or wrong-typed fields are rejected instead of silently ignored. A relative suite path resolves against the contract file's directory first, falling back to the current working directory only when that file is absent. Built-in aliases include deepseek, qwen, kimi, glm and minimax. Before a live run, verify endpoint/model settings and configure the named key variables; dropping --from-fixtures sends billable model requests. Fixture mode skips only providers without a bundled fixture, treats every other probe failure as an input error, and refuses incompatible model overrides: both the CLI model override and an explicit providers model_id are checked against the fixture's recorded model, exiting 2 on a mismatch.",
+          "zh": "contract.yaml 定义 version、suite、providers 和可选 expected 工具结构。各服务商可设置 base_url、model_id、api_key_env 和 request_quirks（合并进请求体）；未知字段或类型不符会直接报错，不会被静默忽略。相对的 suite 路径先相对契约文件所在目录解析，只有该文件不存在时才回退到当前工作目录。内置别名包含 deepseek、qwen、kimi、glm、minimax。在线运行前需核对端点、模型及密钥变量；去掉 --from-fixtures 会发送可能计费的模型请求。样本模式只跳过没有内置样本的服务商，其他探测错误按输入错误退出；样本模式拒绝不兼容模型覆盖：CLI 的模型覆盖与 providers 中显式声明的 model_id 都会与样本记录的模型核对，不一致时退出 2。"
+        }
+      },
+      {
+        "title": {
+          "en": "Robustness",
+          "zh": "稳健性"
+        },
+        "body": {
+          "en": "Arguments that are not a valid JSON object keep an explicit encoding and raw-shape record and diff as breaking differences. Parallel calls to one tool aggregate deterministically over every call, independent of array order, and record a mixed state when encodings or types disagree. Responses with missing, empty or wrong-typed choices, or non-list tool_calls, exit 2 as input errors instead of producing an empty snapshot. snapshot and compare-table write output through a temporary file and atomic replace, leaving any previous output intact on failure.",
+          "zh": "参数不是合法 JSON 对象时，会保留独立的编码与原始形状记录，并由 diff 按 breaking 差异报告。同一工具的并行调用会跨全部调用做确定性归并，数组顺序不影响结果，出现混合编码或类型时记录 mixed 状态。响应缺少 choices、choices 为空或类型不对，或者 tool_calls 不是列表时，按输入错误退出 2，不会生成空快照。snapshot 与 compare-table 先写同目录临时文件再原子替换，写入失败会保留原有文件。"
         }
       },
       {
@@ -217,8 +227,8 @@
           "zh": "进一步使用"
         },
         "body": {
-          "en": "snapshot writes a reusable JSON contract. diff compares saved files offline. run supports either --old/--new or --contract with optional repeated --base selections. compare-table renders a Markdown comparison for available snapshots. Commands reporting drift intentionally return 1, including warning-class differences; command/input failures are distinct errors.",
-          "zh": "snapshot 写出可复用 JSON 契约，diff 离线比较文件。run 可使用 --old/--new，或 --contract 配合可重复 --base 选择。compare-table 为可用快照生成 Markdown 比较表。报告差异的命令按预期返回 1，包括 warning 类差异；命令或输入失败属于另一类错误。"
+          "en": "snapshot writes a reusable JSON contract. diff compares saved files offline. run supports either --old/--new or --contract with optional repeated --base selections. compare-table renders a Markdown comparison for available snapshots, with per-key arg_nesting:<key> rows: a retyped, added or missing argument is marked Δ. Commands reporting drift intentionally return 1, including warning-class differences; command/input failures and a comparison with no tools on either side exit 2.",
+          "zh": "snapshot 写出可复用 JSON 契约，diff 离线比较文件。run 可使用 --old/--new，或 --contract 配合可重复 --base 选择。compare-table 为可用快照生成 Markdown 比较表，并额外按参数键列出 arg_nesting:<key> 行：参数类型变化、增加或缺失会标成 Δ。报告差异的命令按预期返回 1，包括 warning 类差异；命令或输入失败，以及两侧都没有可比工具时，退出 2。"
         },
         "code": ".venv/bin/tooldrift snapshot --base deepseek --from-fixtures -o before.json\n.venv/bin/tooldrift snapshot --base qwen --from-fixtures -o after.json\n.venv/bin/tooldrift diff before.json after.json --format json\n.venv/bin/tooldrift run --contract examples/contract.yaml --base deepseek --base qwen --from-fixtures --format json"
       }
