@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "source_revision": "bf7316e7de8ab0ae16a14e31c3af29f400a2ec3f",
+  "source_revision": "3b2d53c2d36772e19a917e69e5dd685711bb0935",
   "scope": "Actual contract regression on bundled offline response fixtures; no live provider requests.",
   "steps": [
     {
