@@ -35,6 +35,11 @@ class ContractFileError(RuntimeError):
 _PROVIDER_STRING_FIELDS = ("base_url", "model_id", "api_key_env")
 _PROVIDER_FIELDS = (*_PROVIDER_STRING_FIELDS, "request_quirks")
 
+#: Top-level keys a contract file may set. A misspelled block such as
+#: ``expect:`` would otherwise be dropped, turning a pinned assertion into a
+#: silent PASS.
+_TOP_LEVEL_FIELDS = ("version", "suite", "providers", "expected")
+
 
 @dataclass
 class ProviderOverride:
@@ -70,6 +75,16 @@ class ContractFile:
             raise ContractFileError(f"contract {p} is not valid yaml: {exc}") from exc
         if not isinstance(raw, dict):
             raise ContractFileError(f"contract {p} did not parse to a mapping")
+
+        # Strict top-level keys, mirroring the provider/expected block checks:
+        # a typo like `expect:` would otherwise drop the pinned assertion and
+        # let the run certify PASS.
+        unknown_top = sorted(str(k) for k in set(raw) - set(_TOP_LEVEL_FIELDS))
+        if unknown_top:
+            raise ContractFileError(
+                f"contract {p} has unknown top-level key(s): {', '.join(unknown_top)}; "
+                f"supported: {', '.join(_TOP_LEVEL_FIELDS)}"
+            )
 
         suite_path = raw.get("suite")
         if not suite_path:

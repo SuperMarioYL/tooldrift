@@ -33,11 +33,24 @@ class ArgumentsEncoding(str, Enum):
     OpenAI's spec strings the arguments as a JSON-encoded ``str``; some
     providers instead inline a JSON ``object``. This single field is one of
     the most common silent drifts on a model swap, so it is first-class.
+
+    Malformed or non-object payloads have their own explicit states rather than
+    collapsing to an empty object: a Python-repr string (``invalid_json``), a
+    JSON array / scalar, an inline non-object, or parallel calls that disagree
+    (``mixed``) must stay distinguishable from a legitimate ``"{}"`` call and
+    from one another.
     """
 
     OBJECT = "object"
     JSON_STRING = "json_string"
     ABSENT = "absent"
+    INVALID_JSON = "invalid_json"
+    NON_OBJECT_ARRAY = "non_object_array"
+    NON_OBJECT_STRING = "non_object_string"
+    NON_OBJECT_NUMBER = "non_object_number"
+    NON_OBJECT_BOOLEAN = "non_object_boolean"
+    NON_OBJECT_NULL = "non_object_null"
+    MIXED = "mixed"
 
 
 class ToolCallIdFormat(str, Enum):
@@ -46,6 +59,18 @@ class ToolCallIdFormat(str, Enum):
     OPENAI = "openai"  # e.g. "call_" + 24 alphanumerics
     CUSTOM = "custom"  # present but not the OpenAI shape
     ABSENT = "absent"  # no id field at all
+    MIXED = "mixed"  # parallel calls disagreed on the id shape
+
+
+# Non-object JSON type -> the explicit encoding recorded for that payload kind.
+_NON_OBJECT_ENCODINGS: dict[str, ArgumentsEncoding] = {
+    "array": ArgumentsEncoding.NON_OBJECT_ARRAY,
+    "string": ArgumentsEncoding.NON_OBJECT_STRING,
+    "integer": ArgumentsEncoding.NON_OBJECT_NUMBER,
+    "number": ArgumentsEncoding.NON_OBJECT_NUMBER,
+    "boolean": ArgumentsEncoding.NON_OBJECT_BOOLEAN,
+    "null": ArgumentsEncoding.NON_OBJECT_NULL,
+}
 
 
 # The JSON-type vocabulary used by ``arg_nesting``. A nested object collapses
@@ -79,6 +104,13 @@ class ToolCallShape(BaseModel):
     arguments_encoding: ArgumentsEncoding = Field(
         default=ArgumentsEncoding.ABSENT,
         description="Whether arguments arrived as a JSON string or an inline object.",
+    )
+    arguments_raw_shape: str = Field(
+        default="",
+        description=(
+            "Raw container / parse-failure kind observed for the arguments payload "
+            "(e.g. object, array, invalid_json, string)."
+        ),
     )
     parallel_arity: int = Field(
         default=0,
@@ -158,7 +190,7 @@ def _json_type(value: Any) -> str:
     return "string"
 
 
-def _decode_arguments(raw_arguments: Any) -> tuple[dict[str, Any], ArgumentsEncoding]:
+def _decode_arguments(raw_arguments: Any) -> tuple[dict[str, Any], ArgumentsEncoding, str]:
     """Decode a tool call's ``arguments`` and record how it was encoded.
 
     Handles the two real-world cases ToolDrift exists to catch:
@@ -167,26 +199,37 @@ def _decode_arguments(raw_arguments: Any) -> tuple[dict[str, Any], ArgumentsEnco
       :attr:`ArgumentsEncoding.JSON_STRING`.
     * ``arguments`` is already an inline **object** -> :attr:`ArgumentsEncoding.OBJECT`.
 
-    A string that does not parse to an object (or a missing/odd value) yields an
-    empty mapping; we still record the *encoding* so the drift is visible.
+    Malformed and non-object payloads are NOT collapsed to an empty object:
+    they keep a distinct encoding and a deterministic raw-shape kind so that a
+    Python-repr string, a JSON array, a scalar and a valid ``"{}"`` all have
+    different fingerprints and diff as breaking changes. Only a well-formed
+    JSON object (or a legitimately absent payload) yields a non-empty mapping;
+    broken payloads return ``{}`` with their explicit state.
     """
     if raw_arguments is None:
-        return {}, ArgumentsEncoding.ABSENT
+        return {}, ArgumentsEncoding.ABSENT, "absent"
 
     if isinstance(raw_arguments, dict):
-        return raw_arguments, ArgumentsEncoding.OBJECT
+        return raw_arguments, ArgumentsEncoding.OBJECT, "object"
 
     if isinstance(raw_arguments, str):
+        if not raw_arguments.strip():
+            # Preserve the pre-v0.7.0 treatment of an empty string as an empty
+            # JSON-encoded object rather than reclassifying it as malformed.
+            return {}, ArgumentsEncoding.JSON_STRING, "object"
         try:
-            decoded = json.loads(raw_arguments) if raw_arguments.strip() else {}
+            decoded = json.loads(raw_arguments)
         except json.JSONDecodeError:
-            decoded = {}
-        if not isinstance(decoded, dict):
-            decoded = {}
-        return decoded, ArgumentsEncoding.JSON_STRING
+            return {}, ArgumentsEncoding.INVALID_JSON, "invalid_json"
+        if isinstance(decoded, dict):
+            return decoded, ArgumentsEncoding.JSON_STRING, "object"
+        kind = _json_type(decoded)
+        return {}, _NON_OBJECT_ENCODINGS[kind], kind
 
-    # Anything else (list, scalar) — unusual, but record it without crashing.
-    return {}, ArgumentsEncoding.OBJECT
+    # Inline non-object payload (array, scalar) — record its raw kind instead
+    # of mislabeling it as an empty inline object.
+    kind = _json_type(raw_arguments)
+    return {}, _NON_OBJECT_ENCODINGS[kind], kind
 
 
 def _classify_id(call_id: Any) -> ToolCallIdFormat:
@@ -196,6 +239,26 @@ def _classify_id(call_id: Any) -> ToolCallIdFormat:
     if isinstance(call_id, str) and call_id.startswith("call_") and len(call_id) >= 8:
         return ToolCallIdFormat.OPENAI
     return ToolCallIdFormat.CUSTOM
+
+
+def _collapse_text(values: list[str]) -> str:
+    """Deterministically collapse per-call strings; disagreement gets a marker."""
+    unique = sorted(set(values))
+    if len(unique) == 1:
+        return unique[0]
+    return "mixed(" + ",".join(unique) + ")"
+
+
+def _collapse_encoding(values: list[ArgumentsEncoding]) -> ArgumentsEncoding:
+    """Shared encoding when every call agrees, explicit MIXED otherwise."""
+    first = values[0]
+    return first if all(v is first for v in values) else ArgumentsEncoding.MIXED
+
+
+def _collapse_id_format(values: list[ToolCallIdFormat]) -> ToolCallIdFormat:
+    """Shared id format when every call agrees, explicit MIXED otherwise."""
+    first = values[0]
+    return first if all(v is first for v in values) else ToolCallIdFormat.MIXED
 
 
 def shape_from_tool_calls(
@@ -232,18 +295,40 @@ def shape_from_tool_calls(
             continue
         by_tool.setdefault(name, []).append(call)
 
-    for name, calls in by_tool.items():
-        first = calls[0]
-        fn = first.get("function") or {}
-        decoded_args, encoding = _decode_arguments(fn.get("arguments"))
-        arg_nesting = {k: _json_type(v) for k, v in decoded_args.items()}
+    for name in sorted(by_tool):
+        calls = by_tool[name]
+        decoded_calls: list[dict[str, Any]] = []
+        encodings: list[ArgumentsEncoding] = []
+        raw_shapes: list[str] = []
+        id_formats: list[ToolCallIdFormat] = []
+        for call in calls:
+            fn = call.get("function") or {}
+            decoded_args, encoding, raw_shape = _decode_arguments(fn.get("arguments"))
+            decoded_calls.append(decoded_args)
+            encodings.append(encoding)
+            raw_shapes.append(raw_shape)
+            id_formats.append(_classify_id(call.get("id")))
+
+        # Aggregate deterministically over EVERY call in the bucket (never
+        # calls[0]), so array order cannot change the normalized shape and
+        # drift in a later parallel call is not hidden.
+        arg_keys = sorted({key for decoded in decoded_calls for key in decoded})
+        arg_nesting: dict[str, str] = {}
+        for key in arg_keys:
+            types = [
+                _json_type(decoded[key]) if key in decoded else "absent"
+                for decoded in decoded_calls
+            ]
+            arg_nesting[key] = _collapse_text(types)
+
         shapes[name] = ToolCallShape(
             emitted=True,
-            arg_keys=sorted(decoded_args.keys()),
+            arg_keys=arg_keys,
             arg_nesting=arg_nesting,
-            arguments_encoding=encoding,
+            arguments_encoding=_collapse_encoding(encodings),
+            arguments_raw_shape=_collapse_text(raw_shapes),
             parallel_arity=len(calls),
-            tool_call_id_format=_classify_id(first.get("id")),
+            tool_call_id_format=_collapse_id_format(id_formats),
             finish_reason=finish_reason,
         )
 
